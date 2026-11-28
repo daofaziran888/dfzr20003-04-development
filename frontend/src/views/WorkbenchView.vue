@@ -15,6 +15,9 @@
         <button v-if="showHeritageChainButton" class="btn accent" data-testid="heritage-chain" type="button" @click="loadHeritageChain">
           传承链追溯
         </button>
+        <button v-if="showPlateButton" class="btn accent" data-testid="plate-check" type="button" @click="loadPlatePanel">
+          图版授权核对
+        </button>
       </div>
     </header>
 
@@ -63,6 +66,42 @@
             >
               {{ action }}
             </button>
+            <button
+              v-if="meta.key === 'publication'"
+              class="link"
+              type="button"
+              :data-testid="`plate-check-${row.id}`"
+              @click="loadPlateCheck(row)"
+            >
+              核对图版授权
+            </button>
+            <button
+              v-if="meta.key === 'plate_authorization' && row['放行状态'] === '已放行'"
+              class="link"
+              type="button"
+              :data-testid="`plate-claim-${row.id}`"
+              @click="claimPlates(row)"
+            >
+              数字化领图
+            </button>
+            <button
+              v-if="meta.key === 'plate_authorization' && row['放行凭证号']"
+              class="link"
+              type="button"
+              :data-testid="`plate-manifest-${row.id}`"
+              @click="loadManifests(row)"
+            >
+              印行用图清单
+            </button>
+            <button
+              v-if="meta.key === 'plate_authorization'"
+              class="link"
+              type="button"
+              :data-testid="`plate-basis-${row.id}`"
+              @click="loadBasis(row)"
+            >
+              办单依据
+            </button>
           </td>
         </tr>
         <tr v-if="!rows.length">
@@ -76,9 +115,13 @@
     <div v-if="showCreate" class="modal-backdrop" data-testid="create-modal">
       <form class="modal" @submit.prevent="submitCreate">
         <h3>登记{{ meta.entity }}</h3>
-        <label v-for="field in meta.fields" :key="field" class="create-field">
-          <span>{{ field }}</span>
-          <input v-model="createValues[field]" :data-testid="`create-${field}`" required />
+        <label v-for="field in createFields" :key="field" class="create-field">
+          <span>{{ field }}<em v-if="optionalCreateFields.includes(field)" class="optional-mark">（选填）</em></span>
+          <input
+            v-model="createValues[field]"
+            :data-testid="`create-${field}`"
+            :required="!optionalCreateFields.includes(field)"
+          />
         </label>
         <div class="page-actions">
           <button class="btn" type="button" @click="showCreate = false">取消</button>
@@ -115,6 +158,47 @@
             {{ edge.from }} → {{ edge.to }}: {{ edge.label }}
           </div>
         </div>
+      </div>
+    </aside>
+
+    <!-- 图版授权核对面板 -->
+    <aside v-if="showPlatePanel" class="heritage-panel" data-testid="plate-panel">
+      <div class="panel-head">
+        <h3>图版授权核对</h3>
+        <button class="link" type="button" @click="showPlatePanel = false">收起</button>
+      </div>
+      <div v-if="plateLoading" class="panel-loading">加载图版授权信息中…</div>
+      <div v-else-if="plateError" class="error-text">{{ plateError }}</div>
+      <div v-else class="plate-display">
+        <p v-if="plateTitle" class="plate-title">{{ plateTitle }}</p>
+        <table v-if="plateRows.length" class="data-table">
+          <thead>
+            <tr>
+              <th v-for="column in plateColumns" :key="column">{{ column }}</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="(item, index) in plateRows" :key="index">
+              <td v-for="column in plateColumns" :key="column">{{ item[column] ?? '—' }}</td>
+            </tr>
+          </tbody>
+        </table>
+        <div v-else class="empty-state">{{ plateEmpty }}</div>
+        <template v-if="plateSecondRows.length">
+          <p class="plate-title">{{ plateSecondTitle }}</p>
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th v-for="column in plateSecondColumns" :key="column">{{ column }}</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="(item, index) in plateSecondRows" :key="index">
+                <td v-for="column in plateSecondColumns" :key="column">{{ item[column] ?? '—' }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </template>
       </div>
     </aside>
   </section>
@@ -155,6 +239,27 @@ const chainEdges = ref<any[]>([])
 const showHeritageChainButton = computed(() =>
   ['skill_card', 'artisan'].includes(meta.key)
 )
+
+// 图版授权核对
+const showPlateButton = computed(() => ['publication', 'digitization'].includes(meta.key))
+const showPlatePanel = ref(false)
+const plateLoading = ref(false)
+const plateError = ref('')
+const plateTitle = ref('')
+const plateRows = ref<any[]>([])
+const plateColumns = ref<string[]>([])
+const plateEmpty = ref('暂无可核对的图版授权数据')
+const plateSecondTitle = ref('')
+const plateSecondRows = ref<any[]>([])
+const plateSecondColumns = ref<string[]>([])
+const createFields = computed(() =>
+  meta.key === 'plate_authorization'
+    ? ['出版物名称', '素材编号', '编辑', '申请份数', '实际用途', '图版权限', '备注说明']
+    : meta.fields,
+)
+const optionalCreateFields = computed(() =>
+  meta.key === 'plate_authorization' ? ['实际用途', '图版权限', '备注说明'] : [],
+)
 const stats = computed(() => [
   { label: meta.metrics[0], value: total.value },
   { label: meta.metrics[1], value: rows.value.filter((row) => row.status === meta.statuses[1]).length },
@@ -185,7 +290,7 @@ async function exportRows() {
 }
 
 function openCreate() {
-  createValues.value = Object.fromEntries(meta.fields.map((field) => [field, '']))
+  createValues.value = Object.fromEntries(createFields.value.map((field) => [field, '']))
   errorMessage.value = ''
   showCreate.value = true
 }
@@ -236,6 +341,143 @@ async function loadHeritageChain() {
     chainError.value = e?.message || '传承链加载失败'
   } finally {
     chainLoading.value = false
+  }
+}
+
+async function loadBasis(row: EntryRow) {
+  showPlatePanel.value = true
+  plateLoading.value = true
+  plateError.value = ''
+  try {
+    const data = await fetchJson<any>(`/api/plate-licensing/authorizations/${row.id}`)
+    plateTitle.value = `受理号 ${data.受理号} 的办单依据`
+    plateColumns.value = ['核对项', '内容']
+    const basis = data.办单依据 ?? {}
+    plateRows.value = [
+      { 核对项: '出版物名称', 内容: data.出版物名称 },
+      { 核对项: '素材编号 / 名称', 内容: `${data.素材编号} ${data.素材名称 ?? ''}` },
+      { 核对项: '编辑', 内容: data.编辑 },
+      { 核对项: '申请份数', 内容: data.申请份数 },
+      { 核对项: '实际用途', 内容: data.实际用途 },
+      { 核对项: '图版权限', 内容: data.图版权限 },
+      { 核对项: '许可版本', 内容: basis.许可版本 },
+      { 核对项: '许可范围', 内容: basis.许可范围 },
+      { 核对项: '许可册数', 内容: basis.许可册数 },
+      { 核对项: '编辑剩余可领份数', 内容: basis.编辑剩余可领份数 },
+      { 核对项: '校验结果', 内容: basis.校验结果 },
+      { 核对项: '不可放行原因', 内容: basis.不可放行原因 ?? data.不可放行原因 },
+    ]
+    plateEmpty.value = ''
+    const previous = data.前次办单依据
+    plateSecondTitle.value = data.前次受理号 ? `前一次办单 ${data.前次受理号}` : ''
+    plateSecondColumns.value = ['核对项', '内容']
+    plateSecondRows.value = previous
+      ? [
+          { 核对项: '素材编号', 内容: previous.素材编号 },
+          { 核对项: '图录', 内容: previous.图录 },
+          { 核对项: '申请份数', 内容: previous.申请份数 },
+          { 核对项: '实际用途', 内容: previous.实际用途 },
+          { 核对项: '许可版本', 内容: previous.许可版本 },
+          { 核对项: '校验结果', 内容: previous.校验结果 },
+        ]
+      : []
+  } catch (error) {
+    plateError.value = error instanceof Error ? error.message : '办单依据读取失败'
+  } finally {
+    plateLoading.value = false
+  }
+}
+
+async function claimPlates(row: EntryRow) {
+  errorMessage.value = ''
+  plateSecondRows.value = []
+  plateSecondTitle.value = ''
+  try {
+    const copies = Number(row['可领份数'] || row['申请份数'] || 0)
+    const response = await fetchJson<any>('/api/plate-licensing/pickup', {
+      method: 'POST',
+      body: JSON.stringify({ order_id: Number(row.id), copies }),
+    })
+    if (!response.ok) throw new Error(response.message)
+    plateTitle.value = `受理号 ${response.受理号} 交付结果`
+    plateColumns.value = ['放行凭证号', '素材名称', '实际用途', '图版权限', '领图份数']
+    plateRows.value = [response.交付记录]
+    plateEmpty.value = ''
+    plateSecondRows.value = []
+    showPlatePanel.value = true
+    await reload()
+  } catch (error) {
+    errorMessage.value = error instanceof Error ? error.message : '领图失败'
+  }
+}
+
+async function loadManifests(row: EntryRow) {
+  showPlatePanel.value = true
+  plateLoading.value = true
+  plateError.value = ''
+  try {
+    const data = await fetchJson<any>(`/api/plate-licensing/authorizations/${row.id}/manifests`)
+    plateTitle.value = `受理号 ${row['受理号'] ?? row.id} 的印行用图清单`
+    plateColumns.value = ['批次号', '清单版本', '核准份数', '许可版本', '实际用途', '状态', '下发时间']
+    plateRows.value = data.items ?? []
+    plateSecondRows.value = []
+    plateEmpty.value = '尚无已下发的印行用图清单'
+  } catch (error) {
+    plateError.value = error instanceof Error ? error.message : '清单读取失败'
+  } finally {
+    plateLoading.value = false
+  }
+}
+
+async function loadPlateCheck(row: EntryRow) {
+  showPlatePanel.value = true
+  plateLoading.value = true
+  plateError.value = ''
+  try {
+    const data = await fetchJson<any>(`/api/plate-licensing/publications/${row.id}/license-check`)
+    plateTitle.value = `《${data.publication?.出版物名称 ?? row['出版物名称']}》图版授权核对`
+    plateColumns.value = ['素材编号', '素材名称', '许可范围', '可印册数', '剩余可印册数', '可否印行', '说明']
+    plateRows.value = data.items ?? []
+    plateEmpty.value = data.ready ? '当前图录已有有效印行放行凭证' : '当前图录尚无有效印行放行凭证'
+    plateSecondTitle.value = '本图录已登记的图版授权单'
+    plateSecondColumns.value = ['受理号', '素材名称', '编辑', '申请份数', '放行状态', '放行凭证号', '清单批次']
+    plateSecondRows.value = data.authorizations ?? []
+  } catch (error) {
+    plateError.value = error instanceof Error ? error.message : '图版授权核对失败'
+  } finally {
+    plateLoading.value = false
+  }
+}
+
+async function loadPlatePanel() {
+  showPlatePanel.value = !showPlatePanel.value
+  plateSecondRows.value = []
+  plateSecondTitle.value = ''
+  if (!showPlatePanel.value) return
+  if (meta.key === 'publication') {
+    if (rows.value.length) await loadPlateCheck(rows.value[0])
+    else {
+      plateLoading.value = false
+      plateTitle.value = '出版成果图版授权核对'
+      plateRows.value = []
+      plateColumns.value = []
+      plateEmpty.value = '暂无可核对的出版物'
+    }
+    return
+  }
+  plateLoading.value = true
+  plateError.value = ''
+  plateTitle.value = '数字化采集交付记录'
+  try {
+    const data = await fetchJson<any>('/api/plate-licensing/deliveries')
+    plateColumns.value = ['登记编号', '关联受理号', '素材名称', '实际用途', '图版权限', '领图份数', '生效版本', '领图时间']
+    plateRows.value = data.items ?? []
+    plateSecondRows.value = []
+    plateEmpty.value = '尚无印刷用图交付记录'
+  } catch (error) {
+    plateError.value = error instanceof Error ? error.message : '交付记录读取失败'
+  } finally {
+    plateLoading.value = false
   }
 }
 

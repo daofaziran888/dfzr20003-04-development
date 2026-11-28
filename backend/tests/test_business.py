@@ -283,3 +283,184 @@ class TestExhibitionRelationsChain:
         assert exh.get("展品ID列表") == [1, 2]
         assert exh.get("传承人ID列表") == [1, 3]
         assert len(exh.get("展品名称", [])) == 2
+
+class TestPlateLicensingScenario:
+    """测试17: 出版成果图录的图版授权与印行放行链路"""
+
+    def setup_method(self):
+        from app.services import plate_licensing
+        plate_licensing.reset_domain_state()
+
+    def test_license_correction_invalidates_unclaimed_order(self):
+        from app.services import plate_licensing as pl
+
+        first = pl.submit_authorization({
+            "出版物名称": "青瓷集", "素材编号": "MAT-001",
+            "编辑": "陈编辑", "申请份数": 180, "实际用途": "《青瓷集》首印",
+        })
+        assert first["ok"] is True
+        assert first["受理号"].startswith("SL-")
+        assert first["放行凭证"]["核准份数"] == 180
+        assert first["清单批次"]
+
+        correction = pl.correct_license("MAT-001", {
+            "适用图录": ["青瓷续编"], "可印册数": 120,
+            "备注": "权利人盖章：同一底图改用于青瓷续编 120 册",
+        })
+        assert correction["ok"] is True
+        assert correction["新版本"]["许可版本"] == "L2"
+        assert correction["受影响办单"][0]["结果"] == "不可领"
+
+        order = pl.find_order(acceptance_no=first["受理号"])
+        assert order["status"] == "不可领"
+        assert order["放行凭证"]["状态"] == "已失效"
+        pickup = pl.pickup(acceptance_no=first["受理号"], copies=180)
+        assert pickup["可领"] is False
+
+        second = pl.submit_authorization({
+            "出版物名称": "青瓷续编", "素材编号": "MAT-001",
+            "编辑": "李编辑", "申请份数": 120,
+        })
+        assert second["ok"] is True
+        assert second["entry"]["status"] == "待领图"
+
+    def test_in_house_plate_cannot_be_released_for_print(self):
+        from app.services import plate_licensing as pl
+
+        result = pl.submit_authorization({
+            "出版物名称": "青瓷集", "素材编号": "MAT-003",
+            "编辑": "陈编辑", "申请份数": 3, "图版权限": "印行",
+        })
+        assert result["ok"] is False
+        assert "馆内阅览" in result["entry"]["不可放行原因"]
+
+    def test_manifest_batch_is_frozen_when_reissued(self):
+        from app.services import plate_licensing as pl
+
+        first = pl.submit_authorization({
+            "出版物名称": "竹编图谱", "素材编号": "MAT-002",
+            "编辑": "陈编辑", "申请份数": 180,
+        })
+        original = pl.manifest_for(first["entry"]["id"])["批次号"]
+        reissue = pl.reissue_manifest(first["entry"]["id"])
+        assert reissue["ok"] is True
+        assert reissue["原批次"] == original
+        assert reissue["新批次"] != original
+        assert reissue["原清单"]["核准份数"] == 180
+        batches = pl.manifest_history(first["entry"]["id"])
+        assert [row["批次号"] for row in batches] == [original, reissue["新批次"]]
+        assert batches[0]["核准份数"] == 180
+
+    def test_shared_license_cap_across_orders(self):
+        from app.services import plate_licensing as pl
+
+        first = pl.submit_authorization({
+            "出版物名称": "竹编图谱", "素材编号": "MAT-002",
+            "编辑": "陈编辑", "申请份数": 180,
+        })
+        assert first["ok"] is True
+        over = pl.submit_authorization({
+            "出版物名称": "竹编图谱", "素材编号": "MAT-002",
+            "编辑": "李编辑", "申请份数": 120,
+        })
+        assert over["ok"] is False
+        assert "200" in over["entry"]["不可放行原因"]
+        rest = pl.submit_authorization({
+            "出版物名称": "竹编图谱", "素材编号": "MAT-002",
+            "编辑": "李编辑", "申请份数": 20,
+        })
+        assert rest["ok"] is True
+
+    def test_two_editors_follow_their_own_permissions(self):
+        from app.services import plate_licensing as pl
+
+        chen = pl.submit_authorization({
+            "出版物名称": "刺绣图录", "素材编号": "MAT-004",
+            "编辑": "陈编辑", "申请份数": 100,
+        })
+        wang = pl.submit_authorization({
+            "出版物名称": "刺绣图录", "素材编号": "MAT-004",
+            "编辑": "王编辑", "申请份数": 60,
+        })
+        assert chen["ok"] and wang["ok"]
+
+        assert wang["放行凭证"]["核准份数"] == 60
+
+        other = pl.pickup(order_id=wang["entry"]["id"], editor="陈编辑")
+        assert other["可领"] is False
+        assert "不一致" in other["message"]
+        assert pl.pickup(order_id=wang["entry"]["id"], copies=80)["可领"] is False
+        assert pl.pickup(order_id=wang["entry"]["id"], copies=60)["可领"] is True
+        assert pl.pickup(order_id=chen["entry"]["id"], copies=100)["可领"] is True
+
+        wang_over = pl.submit_authorization({
+            "出版物名称": "刺绣图录", "素材编号": "MAT-004",
+            "编辑": "王编辑", "申请份数": 80,
+        })
+        assert wang_over["ok"] is False
+        assert "60" in wang_over["entry"]["不可放行原因"]
+
+    def test_digitization_records_actual_use_and_rights(self):
+        from app.services import plate_licensing as pl
+
+        order = pl.submit_authorization({
+            "出版物名称": "青瓷集", "素材编号": "MAT-001",
+            "编辑": "陈编辑", "申请份数": 180, "实际用途": "《青瓷集》首印",
+        })
+        result = pl.pickup(order_id=order["entry"]["id"], copies=180)
+        assert result["可领"] is True
+        delivery = result["交付记录"]
+        assert delivery["实际用途"] == "《青瓷集》首印"
+        assert delivery["图版权限"] == "印行"
+        assert delivery["领图份数"] == 180
+        assert delivery["关联受理号"] == order["受理号"]
+        assert pl.pickup(order_id=order["entry"]["id"], copies=180)["可领"] is False
+
+    def test_resubmission_keeps_previous_basis(self):
+        from app.services import plate_licensing as pl
+
+        first = pl.submit_authorization({
+            "出版物名称": "青瓷集", "素材编号": "MAT-001",
+            "编辑": "陈编辑", "申请份数": 180,
+        })
+        second = pl.submit_authorization({
+            "出版物名称": "青瓷集", "素材编号": "MAT-004",
+            "编辑": "陈编辑", "申请份数": 80, "实际用途": "《青瓷集》改用刺绣底样",
+            "前次受理号": first["受理号"],
+        })
+        assert second["ok"] is True
+        assert second["entry"]["前次受理号"] == first["受理号"]
+        previous = pl.find_order(acceptance_no=first["受理号"])
+        assert previous["status"] == "已替换"
+        assert previous["办单依据"]["申请份数"] == 180
+        history = pl.order_history(catalog="青瓷集")
+        assert [row["受理号"] for row in history] == [second["受理号"], first["受理号"]]
+
+    def test_reading_license_delivers_reading_asset(self):
+        from app.services import plate_licensing as pl
+
+        order = pl.submit_authorization({
+            "出版物名称": "青瓷集", "素材编号": "MAT-003",
+            "编辑": "陈编辑", "申请份数": 3, "图版权限": "馆内阅览",
+        })
+        assert order["ok"] is True
+        result = pl.pickup(order_id=order["entry"]["id"], copies=3)
+        assert result["可领"] is True
+        assert result["交付记录"]["资源类型"] == "阅览用图"
+        assert "/archive/reading/" in result["交付记录"]["存储路径"]
+        assert result["交付记录"]["图版权限"] == "馆内阅览"
+
+    def test_parallel_materials_in_one_catalog_are_not_superseded(self):
+        from app.services import plate_licensing as pl
+
+        first = pl.submit_authorization({
+            "出版物名称": "刺绣图录", "素材编号": "MAT-004",
+            "编辑": "陈编辑", "申请份数": 50,
+        })
+        second = pl.submit_authorization({
+            "出版物名称": "刺绣图录", "素材编号": "MAT-004",
+            "编辑": "王编辑", "申请份数": 60,
+        })
+        assert first["ok"] and second["ok"]
+        assert second["entry"]["前次受理号"] is None
+        assert pl.find_order(first["entry"]["id"])["status"] == "待领图"

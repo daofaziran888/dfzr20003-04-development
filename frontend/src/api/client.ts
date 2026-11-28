@@ -12,10 +12,14 @@ export function request(path: string, init?: RequestInit): Promise<Response> {
   })
 }
 
-export async function fetchJson<T>(path: string): Promise<T> {
-  const response = await request(path)
+export async function fetchJson<T>(path: string, init?: RequestInit): Promise<T> {
+  const response = await request(path, init)
   if (!response.ok) {
-    throw new Error(`接口返回 ${response.status}，数据未更新`)
+    // 领域服务把业务拒绝原因放在 detail 里，优先展示给用户。
+    const detail = await response.json().catch(() => null)
+    const message =
+      detail && typeof detail.detail === 'string' ? detail.detail : `接口返回 ${response.status}，数据未更新`
+    throw new Error(message)
   }
   return (await response.json()) as T
 }

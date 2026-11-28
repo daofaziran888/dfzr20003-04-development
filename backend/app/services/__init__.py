@@ -17,6 +17,7 @@ from app.services.grant_fund import GrantFundService
 from app.services.field_survey import FieldSurveyService
 from app.services.digitization import DigitizationService
 from app.services.publication import PublicationService
+from app.services.plate_authorization import PlateAuthorizationService
 from app.services.ip_right import IpRightService
 from app.services.evaluation import EvaluationService
 from app.services.emer_rescue import EmerRescueService
@@ -37,6 +38,7 @@ SERVICES: dict[str, BaseModuleService] = {
     "field_survey": FieldSurveyService(),
     "digitization": DigitizationService(),
     "publication": PublicationService(),
+    "plate_authorization": PlateAuthorizationService(),
     "ip_right": IpRightService(),
     "evaluation": EvaluationService(),
     "emer_rescue": EmerRescueService(),
